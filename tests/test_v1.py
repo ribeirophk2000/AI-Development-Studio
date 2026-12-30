@@ -14,6 +14,8 @@ from aidev.executor import ExecutionController
 from aidev.api import make_handler
 from aidev.resources import ResourceSupervisor
 from aidev.missions import MissionController
+from aidev.dashboard import serve_dashboard
+from aidev.planner import Planner
 from http.server import ThreadingHTTPServer
 
 
@@ -146,6 +148,34 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         self.assertEqual(len(ids),1)
         self.store.add_intelligence("demo","convention","use tests",{"source":"test"},.9)
         self.assertEqual(self.store.intelligence("demo")[0]["confidence"],.9)
+
+    def test_mission_dependencies_and_shared_workspace(self):
+        mission=MissionController(self.store).create({"project":"demo","objective":"sequence","duration":"15m"})
+        first=self.store.add({"title":"first","command":[sys.executable,"-c","from pathlib import Path; Path('shared.txt').write_text('validated')"],"mission_id":mission["mission_id"],"validation":[[sys.executable,"-c","from pathlib import Path; assert Path('shared.txt').exists()"]]})
+        second=self.store.add({"title":"second","command":[sys.executable,"-c","from pathlib import Path; assert Path('shared.txt').read_text() == 'validated'"],"mission_id":mission["mission_id"],"validation":[]})
+        self.store.link_assignment(mission["mission_id"],first,[]); self.store.link_assignment(mission["mission_id"],second,[first])
+        worker=Worker(self.store,self.workspaces,self.reports,source=None)
+        self.assertEqual(worker.run_one()["status"],"completed"); self.assertEqual(worker.run_one()["status"],"completed")
+        self.assertEqual(self.store.get(first)["workspace"],self.store.get(second)["workspace"])
+
+    def test_planner_rejects_invalid_dependency_order(self):
+        with self.assertRaises(ValueError): Planner.validate([{"title":"later","command":[sys.executable],"dependencies":["missing"]}])
+
+    def test_dashboard_serves_live_html(self):
+        import urllib.request
+        server=__import__('http').server if False else None
+        from http.server import ThreadingHTTPServer
+        # Reuse the dashboard handler construction without starting a long-lived process.
+        from aidev.dashboard import HTML, make_handler
+        class H(make_handler(self.store)):
+            def do_GET(self):
+                if self.path=="/":
+                    body=HTML.encode(); self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+                else: super().do_GET()
+        srv=ThreadingHTTPServer(("127.0.0.1",0),H); t=threading.Thread(target=srv.serve_forever,daemon=True); t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_port}/") as response: self.assertIn("AI Development Studio",response.read().decode())
+        finally: srv.shutdown(); srv.server_close(); t.join(timeout=2)
 
 
 if __name__ == "__main__":

@@ -79,13 +79,22 @@ class TaskStore:
     def claim(self):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM assignments WHERE status='queued' AND cancel_requested=0 AND pause_requested=0 ORDER BY priority DESC,created_utc LIMIT 1").fetchone()
+            rows = db.execute("SELECT * FROM assignments WHERE status='queued' AND cancel_requested=0 AND pause_requested=0 ORDER BY priority DESC,created_utc").fetchall()
+            row = next((candidate for candidate in rows if self._dependencies_ready(db,candidate["assignment_id"])), None)
             if not row: return None
             stamp = now()
             db.execute("UPDATE assignments SET status='running',attempts=attempts+1,started_utc=COALESCE(started_utc,?),heartbeat_utc=?,updated_utc=? WHERE assignment_id=? AND status='queued'",
                        (stamp, stamp, stamp, row["assignment_id"]))
             self.event(db, row["assignment_id"], "running", {"attempt": row["attempts"] + 1})
             return self.get(row["assignment_id"], db)
+    @staticmethod
+    def _dependencies_ready(db, assignment_id):
+        links=db.execute("SELECT mission_id,dependency_json FROM mission_assignments WHERE assignment_id=?",(assignment_id,)).fetchall()
+        for link in links:
+            for dependency in json.loads(link["dependency_json"]):
+                row=db.execute("SELECT status FROM assignments WHERE assignment_id=?",(dependency,)).fetchone()
+                if not row or row["status"] != "completed": return False
+        return True
     def get(self, assignment_id, db=None):
         owned = db is None; db = db or self.connect()
         try:
@@ -143,6 +152,9 @@ class TaskStore:
     def mission(self, mission_id):
         with closing(self.connect()) as db:
             row=db.execute("SELECT * FROM missions WHERE mission_id=?",(mission_id,)).fetchone(); return dict(row) if row else None
+    def update_mission(self, mission_id, status=None):
+        if status not in {"queued","running","paused","completed","failed","cancelled"}: raise ValueError("invalid mission status")
+        with closing(self.connect()) as db, db: db.execute("UPDATE missions SET status=?,updated_utc=? WHERE mission_id=?",(status,now(),mission_id))
     def missions(self, limit=100):
         with closing(self.connect()) as db: return [dict(r) for r in db.execute("SELECT * FROM missions ORDER BY created_utc DESC LIMIT ?",(int(limit),))]
     def link_assignment(self, mission_id, assignment_id, dependencies=(), acceptance=None):
@@ -156,3 +168,5 @@ class TaskStore:
             q="SELECT * FROM intelligence WHERE project=?"; args=[project]
             if category: q+=" AND category=?"; args.append(category)
             q+=" ORDER BY created_utc DESC LIMIT ?"; args.append(int(limit)); return [dict(r) for r in db.execute(q,args)]
+    def has_intelligence(self, project, category, finding):
+        with closing(self.connect()) as db: return db.execute("SELECT 1 FROM intelligence WHERE project=? AND category=? AND finding=? LIMIT 1",(project,category,finding)).fetchone() is not None

@@ -10,7 +10,7 @@ class StudioAPI:
     def __init__(self, store): self.store=store
     def capabilities(self):
         ollama=OllamaProvider().generate("health",timeout=1)
-        return {"paper_only":True,"paid_providers":False,"providers":{"ollama":{"available":bool(ollama.get("available")),"model":OllamaProvider().model},"opencode":{"mode":"cli","live_verified":False}},"execution":{"argv_only":True,"isolated_workspaces":True,"independent_validation":True}}
+        return {"paper_only":True,"paid_providers":False,"providers":{"ollama":{"available":bool(ollama.get("available")),"model":OllamaProvider().model},"opencode":{"mode":"cli","live_verified":False}},"execution":{"argv_only":True,"workspace_isolation":True,"os_sandbox_verified":False,"unattended_execution":False,"independent_validation":True}}
 
 def make_handler(store):
     class Handler(BaseHTTPRequestHandler):
