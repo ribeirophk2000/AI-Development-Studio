@@ -13,6 +13,11 @@ Base URL: `http://127.0.0.1:8766`. JSON is UTF-8. The service is local and paper
 | GET | `/missions/{id}` | Mission state and deadline |
 | POST | `/missions/{id}/decompose` | Validate and enqueue dependent assignments |
 | GET | `/intelligence?project=p&category=c` | Evidence-backed development memory |
+| GET/POST | `/projects` | Register or list repositories |
+| POST | `/missions/{id}/plan` | Inspect repository and request a validated local-model plan |
+| POST | `/missions/{id}/start` | Start deadline and supervised execution |
+| POST | `/missions/{id}/pause` or `/resume` | Mission control |
+| GET/POST | `/development-requests` | Validate future Trading Studio request documents |
 
 Mission create example:
 

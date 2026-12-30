@@ -45,9 +45,16 @@ class TaskStore:
             db.execute("CREATE INDEX IF NOT EXISTS assignment_events_lookup ON assignment_events(assignment_id,event_id)")
             db.execute("""CREATE TABLE IF NOT EXISTS missions(
                 mission_id TEXT PRIMARY KEY, project TEXT NOT NULL, objective TEXT NOT NULL,
-                duration_seconds INTEGER NOT NULL, deadline_utc TEXT NOT NULL, status TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL, deadline_utc TEXT, started_utc TEXT, status TEXT NOT NULL,
                 retry_budget INTEGER NOT NULL, resource_limit INTEGER NOT NULL DEFAULT 1,
                 completion_requirements_json TEXT NOT NULL, created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL)""")
+            columns={row[1] for row in db.execute("PRAGMA table_info(missions)")}
+            if "started_utc" not in columns: db.execute("ALTER TABLE missions ADD COLUMN started_utc TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS projects(
+                project_id TEXT PRIMARY KEY, name TEXT NOT NULL, repository_path TEXT NOT NULL,
+                branch TEXT, commit_sha TEXT, instructions TEXT NOT NULL, protected_json TEXT NOT NULL,
+                capabilities_json TEXT NOT NULL, tests_json TEXT NOT NULL, created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS mission_assignments(
                 mission_id TEXT NOT NULL, assignment_id TEXT NOT NULL, dependency_json TEXT NOT NULL,
                 acceptance_json TEXT NOT NULL, PRIMARY KEY(mission_id,assignment_id))""")
@@ -76,11 +83,11 @@ class TaskStore:
                         int(spec.get("priority", 0)), timestamp, timestamp))
             self.event(db, assignment_id, "queued", {"title": spec["title"]})
         return assignment_id
-    def claim(self):
+    def claim(self, mission_id=None):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("SELECT * FROM assignments WHERE status='queued' AND cancel_requested=0 AND pause_requested=0 ORDER BY priority DESC,created_utc").fetchall()
-            row = next((candidate for candidate in rows if self._dependencies_ready(db,candidate["assignment_id"])), None)
+            row = next((candidate for candidate in rows if (mission_id is None or json.loads(candidate["spec_json"]).get("mission_id")==mission_id) and self._dependencies_ready(db,candidate["assignment_id"])), None)
             if not row: return None
             stamp = now()
             db.execute("UPDATE assignments SET status='running',attempts=attempts+1,started_utc=COALESCE(started_utc,?),heartbeat_utc=?,updated_utc=? WHERE assignment_id=? AND status='queued'",
@@ -145,9 +152,9 @@ class TaskStore:
         from datetime import timedelta
         mission_id=spec.get("mission_id") or uuid.uuid4().hex; seconds=int(spec.get("duration_seconds", spec.get("duration_minutes",60)*60))
         if seconds <= 0 or seconds > 8*60*60*24: raise ValueError("invalid mission duration")
-        stamp=now(); deadline=(datetime.now(UTC)+timedelta(seconds=seconds)).isoformat()
+        stamp=now(); deadline=None
         with closing(self.connect()) as db, db:
-            db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?,?,?,?,?,?)",(mission_id,spec.get("project","default"),spec["objective"],seconds,deadline,"queued",int(spec.get("retry_budget",3)),int(spec.get("resource_limit",1)),json.dumps(spec.get("completion_requirements",{})),stamp,stamp))
+            db.execute("INSERT INTO missions(mission_id,project,objective,duration_seconds,deadline_utc,started_utc,status,retry_budget,resource_limit,completion_requirements_json,created_utc,updated_utc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(mission_id,spec.get("project","default"),spec["objective"],seconds,deadline,None,"queued",int(spec.get("retry_budget",3)),int(spec.get("resource_limit",1)),json.dumps(spec.get("completion_requirements",{})),stamp,stamp))
         return mission_id
     def mission(self, mission_id):
         with closing(self.connect()) as db:
@@ -155,6 +162,13 @@ class TaskStore:
     def update_mission(self, mission_id, status=None):
         if status not in {"queued","running","paused","completed","failed","cancelled"}: raise ValueError("invalid mission status")
         with closing(self.connect()) as db, db: db.execute("UPDATE missions SET status=?,updated_utc=? WHERE mission_id=?",(status,now(),mission_id))
+    def start_mission(self, mission_id):
+        from datetime import timedelta
+        stamp=now()
+        with closing(self.connect()) as db, db:
+            row=db.execute("SELECT duration_seconds,started_utc FROM missions WHERE mission_id=?",(mission_id,)).fetchone()
+            if not row: raise KeyError(mission_id)
+            if not row["started_utc"]: db.execute("UPDATE missions SET started_utc=?,deadline_utc=?,status='running',updated_utc=? WHERE mission_id=?",(stamp,(datetime.now(UTC)+timedelta(seconds=row["duration_seconds"])).isoformat(),stamp,mission_id))
     def missions(self, limit=100):
         with closing(self.connect()) as db: return [dict(r) for r in db.execute("SELECT * FROM missions ORDER BY created_utc DESC LIMIT ?",(int(limit),))]
     def link_assignment(self, mission_id, assignment_id, dependencies=(), acceptance=None):
@@ -170,3 +184,17 @@ class TaskStore:
             q+=" ORDER BY created_utc DESC LIMIT ?"; args.append(int(limit)); return [dict(r) for r in db.execute(q,args)]
     def has_intelligence(self, project, category, finding):
         with closing(self.connect()) as db: return db.execute("SELECT 1 FROM intelligence WHERE project=? AND category=? AND finding=? LIMIT 1",(project,category,finding)).fetchone() is not None
+    def register_project(self, spec):
+        pid=spec.get("project_id") or uuid.uuid4().hex; stamp=now()
+        with closing(self.connect()) as db, db: db.execute("INSERT OR REPLACE INTO projects VALUES(?,?,?,?,?,?,?,?,?,?,?)",(pid,spec["name"],str(Path(spec["repository_path"]).resolve()),spec.get("branch"),spec.get("commit_sha"),spec.get("instructions",''),json.dumps(spec.get("protected",[])),json.dumps(spec.get("capabilities",[])),json.dumps(spec.get("tests",[])),stamp,stamp))
+        return pid
+    def projects(self):
+        with closing(self.connect()) as db: return [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY name")]
+    def add_many(self, mission_id, items):
+        """Atomically persist a fully validated assignment graph."""
+        ids={item["plan_id"]:uuid.uuid4().hex for item in items}; stamp=now()
+        with closing(self.connect()) as db, db:
+            for item in items:
+                spec={k:v for k,v in item.items() if k!="plan_id"}; spec["assignment_id"]=ids[item["plan_id"]]; spec["mission_id"]=mission_id; spec["dependencies"]= [ids[d] for d in item.get("dependencies",[])]
+                max_attempts=int(spec.get("max_attempts",2)); db.execute("INSERT INTO assignments(assignment_id,title,spec_json,status,max_attempts,priority,created_utc,updated_utc) VALUES(?,?,?,'queued',?,?,?,?)",(ids[item["plan_id"]],spec["title"],json.dumps(spec,sort_keys=True),max_attempts,int(spec.get("priority",0)),stamp,stamp)); self.event(db,ids[item["plan_id"]],"queued",{"title":spec["title"]}); db.execute("INSERT INTO mission_assignments VALUES(?,?,?,?)",(mission_id,ids[item["plan_id"]],json.dumps(spec["dependencies"]),json.dumps(item.get("acceptance_criteria",{}))))
+        return [ids[item["plan_id"]] for item in items]

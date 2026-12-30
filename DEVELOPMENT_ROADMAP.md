@@ -13,3 +13,5 @@ The integration boundary is implemented at `/development-requests`; it validates
 Live Ollama/OpenCode and Windows acceptance require owner-side verification when those services are available. Unattended unrestricted execution stays disabled because OS-level isolation is not verified in this environment.
 
 Current local evidence: 17 regression tests pass with ResourceWarning escalation, compilation passes, and whitespace validation passes. The browser dashboard is served at port 8766 by `aidev.dashboard.serve_dashboard`; it reads live mission, assignment, and intelligence API data.
+
+V2 integration evidence: 20 regression tests pass. `Live-Acceptance.py` completed a disposable four-step calculator mission (addition, subtraction, multiplication, division) with dependency-aware execution, shared mission workspace, independent validation, and a completed mission report. This is a local deterministic fixture, not a Windows/Ollama/OpenCode acceptance claim.
