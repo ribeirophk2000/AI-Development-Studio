@@ -14,8 +14,8 @@ from .safety import inspect_changes, validate_command, validate_workspace
 class Worker:
     def __init__(self,store,workspace_root,report_root,source=None):
         self.store=store;self.workspaces=WorkspaceManager(workspace_root);self.report_root=report_root;self.source=source
-    def run_one(self):
-        assignment=self.store.claim()
+    def run_one(self, mission_id=None):
+        assignment=self.store.claim(mission_id)
         if not assignment:return None
         spec=json.loads(assignment["spec_json"]); mission=self.store.mission(spec["mission_id"]) if spec.get("mission_id") else None
         workspace_id=f"mission-{mission['mission_id']}" if mission else assignment["assignment_id"]
@@ -27,8 +27,8 @@ class Worker:
             row=self.store.get(assignment["assignment_id"]);return bool(row and row["cancel_requested"])
         try:
             if mission:
-                self.store.update_mission(mission["mission_id"],"running")
-                if datetime.now(timezone.utc) >= datetime.fromisoformat(mission["deadline_utc"]):
+                self.store.start_mission(mission["mission_id"]); mission=self.store.mission(mission["mission_id"])
+                if mission["deadline_utc"] and datetime.now(timezone.utc) >= datetime.fromisoformat(mission["deadline_utc"]):
                     raise RuntimeError("mission deadline exceeded")
             baseline=self.workspaces.git(workspace,"rev-parse","HEAD").stdout.strip()
             agent=agent_for(spec)
@@ -89,9 +89,9 @@ class Worker:
         while limit is None or len(results)<limit:
             mission=self.store.mission(mission_id)
             if not mission or mission["status"] in {"completed","failed","cancelled","paused"}: break
-            if datetime.now(timezone.utc) >= datetime.fromisoformat(mission["deadline_utc"]):
+            if mission["deadline_utc"] and datetime.now(timezone.utc) >= datetime.fromisoformat(mission["deadline_utc"]):
                 self.store.update_mission(mission_id,"failed"); break
             candidate=next((r for r in self.store.list(1000) if json.loads(r["spec_json"]).get("mission_id")==mission_id and r["status"]=="queued"),None)
             if not candidate: break
-            results.append(self.run_one())
+            results.append(self.run_one(mission_id))
         return results

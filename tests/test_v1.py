@@ -182,6 +182,23 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         payload={"problem_description":"x","diagnostic_evidence":{},"relevant_logs":[],"reproduction_instructions":"run","expected_behavior":"works","acceptance_criteria":["test"],"priority":"high"}
         self.assertEqual(validate_request(payload)["priority"],"high")
 
+    def test_plan_is_atomic_and_project_registration_persists(self):
+        mission=MissionController(self.store).create({"objective":"atomic","duration":"15m"})
+        with self.assertRaises(ValueError): MissionController(self.store).decompose(mission,[{"plan_id":"a","title":"a","command":[sys.executable],"dependencies":["missing"]}])
+        self.assertEqual(len(self.store.list()),0)
+        pid=self.store.register_project({"name":"demo","repository_path":self.tmp.name,"instructions":"run tests","protected":[".env"],"capabilities":["python"],"tests":[[sys.executable,"-m","unittest"]]})
+        self.assertEqual(self.store.projects()[0]["project_id"],pid)
+
+    def test_mission_deadline_starts_when_worker_starts(self):
+        mission=MissionController(self.store).create({"objective":"start later","duration":"15m"})
+        self.assertIsNone(mission["deadline_utc"]); self.store.start_mission(mission["mission_id"])
+        self.assertIsNotNone(self.store.mission(mission["mission_id"])["deadline_utc"])
+
+    def test_mission_specific_claim_does_not_take_other_work(self):
+        first=MissionController(self.store).create({"objective":"one","duration":"15m"}); other=MissionController(self.store).create({"objective":"two","duration":"15m"})
+        aid=self.store.add({"title":"other","command":[sys.executable,"-c","pass"],"mission_id":other["mission_id"]})
+        self.assertIsNone(self.store.claim(first["mission_id"])); self.assertEqual(self.store.get(aid)["status"],"queued")
+
 
 if __name__ == "__main__":
     unittest.main()

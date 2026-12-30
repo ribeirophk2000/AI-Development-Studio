@@ -1,17 +1,23 @@
 """Bounded local planning with deterministic validation."""
 from __future__ import annotations
 import json, subprocess
+from pathlib import Path
 from .providers import OllamaProvider
 
 REQUIRED={"title","command"}
 class Planner:
-    def __init__(self, model="studio-agent", provider=None): self.model=model; self.provider=provider or OllamaProvider(model=model)
+    def __init__(self, model="studio-agent", provider=None, store=None): self.model=model; self.provider=provider or OllamaProvider(model=model); self.store=store
     def inspect(self, repository):
         result=subprocess.run(["git","ls-files"],cwd=repository,capture_output=True,text=True,check=True)
-        return result.stdout.splitlines()[:500]
+        files=result.stdout.splitlines()[:500]; excerpts={}
+        for name in files:
+            if Path(name).name.lower() in {"readme.md","pyproject.toml","package.json","architecture.md"}:
+                try: excerpts[name]=Path(repository,name).read_text(encoding="utf-8")[:6000]
+                except (OSError,UnicodeError): pass
+        return {"files":files,"excerpts":excerpts}
     def propose(self, objective, repository):
-        files=self.inspect(repository)
-        prompt=json.dumps({"objective":objective,"files":files,"instruction":"Return JSON array of bounded assignments with title, command, validation, dependencies, acceptance_criteria. Never weaken tests."})
+        inspected=self.inspect(repository); memory=self.store.intelligence(repository) if self.store else []
+        prompt=json.dumps({"objective":objective,"repository":inspected,"previous_intelligence":memory,"instruction":"Return JSON array of bounded assignments with unique plan_id, title, allowlisted argv command, validation, dependencies, acceptance_criteria. Never weaken tests."})
         response=self.provider.generate(prompt,timeout=20)
         if not response.get("available"): return {"available":False,"assignments":[],"error":response.get("error","local model unavailable")}
         try: plan=json.loads(response["content"]); self.validate(plan); return {"available":True,"assignments":plan}

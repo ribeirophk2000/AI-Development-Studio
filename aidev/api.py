@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from .providers import OllamaProvider
 from .missions import MissionController
 from .integration import validate_request
+from .planner import Planner
 
 class StudioAPI:
     def __init__(self, store): self.store=store
@@ -23,6 +24,7 @@ def make_handler(store):
             if path=="/capabilities": return self.send_json(200,StudioAPI(store).capabilities())
             if path=="/assignments": return self.send_json(200,{"assignments":store.list()})
             if path=="/missions": return self.send_json(200,{"missions":store.missions()})
+            if path=="/projects": return self.send_json(200,{"projects":store.projects()})
             if path.startswith("/missions/"):
                 row=store.mission(path.rsplit("/",1)[-1]); return self.send_json(200,row) if row else self.send_json(404,{"error":"not found"})
             if path=="/intelligence":
@@ -45,6 +47,25 @@ def make_handler(store):
             if path=="/development-requests":
                 try: return self.send_json(202,{"request":validate_request(payload),"status":"validated"})
                 except ValueError as exc: return self.send_json(400,{"error":str(exc)})
+            if path=="/projects":
+                try: return self.send_json(201,{"project_id":store.register_project(payload)})
+                except (ValueError,KeyError) as exc: return self.send_json(400,{"error":str(exc)})
+            if path.startswith("/missions/") and path.endswith("/plan"):
+                mission=store.mission(path.split("/")[2])
+                if not mission: return self.send_json(404,{"error":"not found"})
+                try:
+                    plan=Planner(payload.get("model","studio-agent"),store=store).propose(mission["objective"],payload["repository_path"])
+                    if plan.get("assignments"): ids=MissionController(store).decompose(mission,plan["assignments"]); return self.send_json(201,{"assignment_ids":ids,"available":plan["available"]})
+                    return self.send_json(503,plan)
+                except (ValueError,OSError,KeyError) as exc: return self.send_json(400,{"error":str(exc)})
+            if path.startswith("/missions/") and path.endswith("/start"):
+                mission=store.mission(path.split("/")[2])
+                if not mission: return self.send_json(404,{"error":"not found"})
+                store.start_mission(mission["mission_id"]); return self.send_json(202,{"status":"started"})
+            if path.startswith("/missions/") and path.endswith("/pause"):
+                mission_id=path.split("/")[2]; store.update_mission(mission_id,"paused"); return self.send_json(202,{"status":"paused"})
+            if path.startswith("/missions/") and path.endswith("/resume"):
+                mission_id=path.split("/")[2]; store.update_mission(mission_id,"running"); return self.send_json(202,{"status":"running"})
             if path.startswith("/missions/") and path.endswith("/decompose"):
                 try:
                     mission=store.mission(path.split("/")[2]);
