@@ -57,6 +57,19 @@ Evidence:
 
 The API reports paper-only operation, no paid providers, argv-only execution, isolated workspaces, independent validation, and the explicit live-provider verification limitation.
 
+## Milestone 4 — missions and persistent intelligence
+
+Added additive SQLite tables for deadline-bound missions, mission assignment dependencies, and evidence-backed intelligence. Mission durations support 15m, 1h, 4h, 8h, and custom seconds. The worker checks absolute UTC mission deadlines independently of model output. Deterministic decomposition validates assignment shape and dependency ordering before enqueueing. Successful and failed outcomes can be recorded as intelligence findings with evidence and confidence; this stores retrieval context and does not retrain any model.
+
+Added `API_CONTRACT.md`, `SECURITY_MODEL.md`, and `IMPLEMENTATION_REPORT.md` for frontend integration, explicit isolation limits, and verified evidence.
+
+Evidence:
+
+    python -W error::ResourceWarning -m unittest discover -s tests -v
+    # 13 tests passed in 2.115 seconds
+    python -m compileall -q aidev tests
+    git diff --check
+
 ## Continuation instructions
 
 1. Run the validation command above.

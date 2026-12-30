@@ -13,6 +13,7 @@ from aidev.worker import Worker
 from aidev.executor import ExecutionController
 from aidev.api import make_handler
 from aidev.resources import ResourceSupervisor
+from aidev.missions import MissionController
 from http.server import ThreadingHTTPServer
 
 
@@ -138,6 +139,13 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
 
     def test_resource_supervisor_admits_only_configured_concurrency(self):
         resources=ResourceSupervisor(1); self.assertTrue(resources.acquire()); self.assertFalse(resources.acquire()); self.assertEqual(resources.active,1); resources.release(); self.assertTrue(resources.acquire()); resources.release()
+
+    def test_mission_decomposition_and_intelligence_are_persistent(self):
+        mission=MissionController(self.store).create({"project":"demo","objective":"ship feature","duration":"15m","retry_budget":2})
+        ids=MissionController(self.store).decompose(mission,[{"title":"first","command":[sys.executable,"-c","pass"],"dependencies":[]}])
+        self.assertEqual(len(ids),1)
+        self.store.add_intelligence("demo","convention","use tests",{"source":"test"},.9)
+        self.assertEqual(self.store.intelligence("demo")[0]["confidence"],.9)
 
 
 if __name__ == "__main__":

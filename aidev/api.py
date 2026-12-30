@@ -4,6 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import json
 from urllib.parse import urlparse
 from .providers import OllamaProvider
+from .missions import MissionController
 
 class StudioAPI:
     def __init__(self, store): self.store=store
@@ -20,6 +21,12 @@ def make_handler(store):
             if path=="/health": return self.send_json(200,{"status":"ok","service":"ai-development-studio"})
             if path=="/capabilities": return self.send_json(200,StudioAPI(store).capabilities())
             if path=="/assignments": return self.send_json(200,{"assignments":store.list()})
+            if path=="/missions": return self.send_json(200,{"missions":store.missions()})
+            if path.startswith("/missions/"):
+                row=store.mission(path.rsplit("/",1)[-1]); return self.send_json(200,row) if row else self.send_json(404,{"error":"not found"})
+            if path=="/intelligence":
+                from urllib.parse import parse_qs
+                query=parse_qs(urlparse(self.path).query); return self.send_json(200,{"findings":store.intelligence(query.get("project",["default"])[0],query.get("category",[None])[0])})
             if path.startswith("/assignments/"):
                 row=store.get(path.rsplit("/",1)[-1]); return self.send_json(200,row) if row else self.send_json(404,{"error":"not found"})
             return self.send_json(404,{"error":"not found"})
@@ -30,6 +37,15 @@ def make_handler(store):
             if path=="/assignments":
                 try: return self.send_json(201,{"assignment_id":store.add(payload)})
                 except (ValueError,TypeError) as exc: return self.send_json(400,{"error":str(exc)})
+            if path=="/missions":
+                try: return self.send_json(201,{"mission":MissionController(store).create(payload)})
+                except (ValueError,TypeError,KeyError) as exc: return self.send_json(400,{"error":str(exc)})
+            if path.startswith("/missions/") and path.endswith("/decompose"):
+                try:
+                    mission=store.mission(path.split("/")[2]);
+                    if not mission: return self.send_json(404,{"error":"not found"})
+                    return self.send_json(201,{"assignment_ids":MissionController(store).decompose(mission,payload.get("assignments",payload))})
+                except (ValueError,TypeError,KeyError,json.JSONDecodeError) as exc: return self.send_json(400,{"error":str(exc)})
             if path.startswith("/assignments/") and path.endswith("/cancel"):
                 try: store.request(path.split("/")[2],"cancel"); return self.send_json(202,{"status":"cancel_requested"})
                 except KeyError: return self.send_json(404,{"error":"not found"})

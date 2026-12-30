@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from .executor import ExecutionController
 from .providers import provider_for
 from .reports import write_report
@@ -21,6 +22,10 @@ class Worker:
         def cancelled():
             row=self.store.get(assignment["assignment_id"]);return bool(row and row["cancel_requested"])
         try:
+            if spec.get("mission_id"):
+                mission=self.store.mission(spec["mission_id"])
+                if mission and datetime.now(timezone.utc) >= datetime.fromisoformat(mission["deadline_utc"]):
+                    raise RuntimeError("mission deadline exceeded")
             agent=agent_for(spec)
             if agent:
                 agent_result=agent.run(workspace,spec.get("payload",{}).get("prompt",spec["title"]),spec.get("allowed_paths"),cancelled,heartbeat)
@@ -41,12 +46,15 @@ class Worker:
                     continuation=self.store.add({"title":spec["continuation_title"],"command":spec["command"],"validation":spec.get("validation",[]),"max_attempts":spec.get("max_attempts",2),"timeout_seconds":spec.get("timeout_seconds",300),"provider":spec.get("provider","none"),"payload":spec.get("payload",{}),"priority":spec.get("priority",0)})
                     self.store.update(assignment["assignment_id"],continuation_id=continuation)
                 self.store.finish(assignment["assignment_id"],"completed",result)
+                if spec.get("project"): self.store.add_intelligence(spec["project"],"successful_solution",spec["title"],{"assignment_id":assignment["assignment_id"],"checkpoint":checkpoint},.7)
         except Exception as exc:
             row=self.store.get(assignment["assignment_id"])
             if row and row["attempts"]<row["max_attempts"] and not row["cancel_requested"]:
                 self.store.update(assignment["assignment_id"],error=str(exc))
                 with self.store.connect() as db: db.execute("UPDATE assignments SET status='queued',updated_utc=? WHERE assignment_id=?",(now(),assignment["assignment_id"]))
-            else:self.store.finish(assignment["assignment_id"],"failed",result,str(exc))
+            else:
+                self.store.finish(assignment["assignment_id"],"failed",result,str(exc))
+                if spec.get("project"): self.store.add_intelligence(spec["project"],"failure",str(exc),{"assignment_id":assignment["assignment_id"],"output":result.get("execution",{}).get("output","")[-4000:]},.8)
         final=self.store.get(assignment["assignment_id"]);write_report(self.report_root,final,result);return final
     def drain(self,limit=None):
         results=[]

@@ -43,6 +43,19 @@ class TaskStore:
                 created_utc TEXT NOT NULL, commit_sha TEXT NOT NULL, label TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS assignment_queue ON assignments(status,priority DESC,created_utc)")
             db.execute("CREATE INDEX IF NOT EXISTS assignment_events_lookup ON assignment_events(assignment_id,event_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS missions(
+                mission_id TEXT PRIMARY KEY, project TEXT NOT NULL, objective TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL, deadline_utc TEXT NOT NULL, status TEXT NOT NULL,
+                retry_budget INTEGER NOT NULL, resource_limit INTEGER NOT NULL DEFAULT 1,
+                completion_requirements_json TEXT NOT NULL, created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS mission_assignments(
+                mission_id TEXT NOT NULL, assignment_id TEXT NOT NULL, dependency_json TEXT NOT NULL,
+                acceptance_json TEXT NOT NULL, PRIMARY KEY(mission_id,assignment_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS intelligence(
+                intelligence_id TEXT PRIMARY KEY, project TEXT NOT NULL, category TEXT NOT NULL,
+                finding TEXT NOT NULL, evidence_json TEXT NOT NULL, confidence REAL NOT NULL,
+                created_utc TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS intelligence_lookup ON intelligence(project,category,created_utc)")
             db.execute("PRAGMA user_version=1")
     @staticmethod
     def event(db, assignment_id, event, detail):
@@ -119,3 +132,27 @@ class TaskStore:
     def events(self, assignment_id):
         with closing(self.connect()) as db:
             return [dict(row) for row in db.execute("SELECT * FROM assignment_events WHERE assignment_id=? ORDER BY event_id", (assignment_id,))]
+    def create_mission(self, spec):
+        from datetime import timedelta
+        mission_id=spec.get("mission_id") or uuid.uuid4().hex; seconds=int(spec.get("duration_seconds", spec.get("duration_minutes",60)*60))
+        if seconds <= 0 or seconds > 8*60*60*24: raise ValueError("invalid mission duration")
+        stamp=now(); deadline=(datetime.now(UTC)+timedelta(seconds=seconds)).isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?,?,?,?,?,?)",(mission_id,spec.get("project","default"),spec["objective"],seconds,deadline,"queued",int(spec.get("retry_budget",3)),int(spec.get("resource_limit",1)),json.dumps(spec.get("completion_requirements",{})),stamp,stamp))
+        return mission_id
+    def mission(self, mission_id):
+        with closing(self.connect()) as db:
+            row=db.execute("SELECT * FROM missions WHERE mission_id=?",(mission_id,)).fetchone(); return dict(row) if row else None
+    def missions(self, limit=100):
+        with closing(self.connect()) as db: return [dict(r) for r in db.execute("SELECT * FROM missions ORDER BY created_utc DESC LIMIT ?",(int(limit),))]
+    def link_assignment(self, mission_id, assignment_id, dependencies=(), acceptance=None):
+        with closing(self.connect()) as db, db: db.execute("INSERT OR REPLACE INTO mission_assignments VALUES(?,?,?,?)",(mission_id,assignment_id,json.dumps(list(dependencies)),json.dumps(acceptance or {})))
+    def add_intelligence(self, project, category, finding, evidence, confidence=.5):
+        iid=uuid.uuid4().hex
+        with closing(self.connect()) as db, db: db.execute("INSERT INTO intelligence VALUES(?,?,?,?,?,?,?)",(iid,project,category,finding,json.dumps(evidence,sort_keys=True),max(0,min(1,float(confidence))),now()))
+        return iid
+    def intelligence(self, project, category=None, limit=50):
+        with closing(self.connect()) as db:
+            q="SELECT * FROM intelligence WHERE project=?"; args=[project]
+            if category: q+=" AND category=?"; args.append(category)
+            q+=" ORDER BY created_utc DESC LIMIT ?"; args.append(int(limit)); return [dict(r) for r in db.execute(q,args)]
