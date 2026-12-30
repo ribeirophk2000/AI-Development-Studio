@@ -45,6 +45,18 @@ Evidence:
 
 The environment does not have `opencode` or `ollama` installed (`command -v` returned no executable), so live provider execution remains unverified. The deterministic fixture proves the complete edit → independent validation → checkpoint cycle. OpenCode CLI arguments were checked against the official CLI documentation; no `/v1/generate` endpoint is used by the coding-agent path.
 
+## Milestone 3 — local API and admission controls
+
+Implemented `aidev/api.py` with local-only health, capabilities, assignment listing/creation/detail, and cancellation endpoints. `aidev/resources.py` now provides conservative bounded concurrency admission. Added a Windows GitHub Actions workflow pinned to Python 3.13 and an owner-side `scripts/verify_windows.ps1` command.
+
+Evidence:
+
+    python -W error::ResourceWarning -m unittest discover -s tests -v
+    # 12 tests passed in 2.429 seconds
+    python -m compileall -q aidev tests
+
+The API reports paper-only operation, no paid providers, argv-only execution, isolated workspaces, independent validation, and the explicit live-provider verification limitation.
+
 ## Continuation instructions
 
 1. Run the validation command above.

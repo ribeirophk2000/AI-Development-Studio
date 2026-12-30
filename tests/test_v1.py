@@ -4,12 +4,16 @@ import unittest
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 from aidev.providers import LocalProvider, OllamaProvider
 from aidev.store import TaskStore
 from aidev.worker import Worker
 from aidev.executor import ExecutionController
+from aidev.api import make_handler
+from aidev.resources import ResourceSupervisor
+from http.server import ThreadingHTTPServer
 
 
 class DevelopmentStudioV1Tests(unittest.TestCase):
@@ -120,6 +124,20 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         final = Worker(self.store, self.workspaces, self.reports).run_one()
         self.assertEqual(final["status"], "failed")
         self.assertIsNone(final["checkpoint"])
+
+    def test_http_api_health_assignment_and_capabilities(self):
+        server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(self.store)); thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+        base=f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urllib.request.urlopen(base+"/health") as response: self.assertEqual(json.load(response)["status"],"ok")
+            request=urllib.request.Request(base+"/assignments",data=json.dumps({"title":"api","command":[sys.executable,"-c","pass"]}).encode(),headers={"Content-Type":"application/json"})
+            with urllib.request.urlopen(request) as response: assignment=json.load(response)["assignment_id"]
+            with urllib.request.urlopen(base+"/assignments/"+assignment) as response: self.assertEqual(json.load(response)["title"],"api")
+            with urllib.request.urlopen(base+"/capabilities") as response: self.assertFalse(json.load(response)["paid_providers"])
+        finally: server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+    def test_resource_supervisor_admits_only_configured_concurrency(self):
+        resources=ResourceSupervisor(1); self.assertTrue(resources.acquire()); self.assertFalse(resources.acquire()); self.assertEqual(resources.active,1); resources.release(); self.assertTrue(resources.acquire()); resources.release()
 
 
 if __name__ == "__main__":

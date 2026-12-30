@@ -1,0 +1,20 @@
+name: Windows verification
+on:
+  push:
+    branches: [feat/autonomous-development-v1]
+  pull_request:
+jobs:
+  tests:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ['3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile
+        run: python -m compileall -q aidev tests
+      - name: Regression tests
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
