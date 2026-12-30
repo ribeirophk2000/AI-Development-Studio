@@ -1,11 +1,15 @@
 import json
 import tempfile
 import unittest
+import sys
+import threading
+import time
 from pathlib import Path
 
 from aidev.providers import LocalProvider, OllamaProvider
 from aidev.store import TaskStore
 from aidev.worker import Worker
+from aidev.executor import ExecutionController
 
 
 class DevelopmentStudioV1Tests(unittest.TestCase):
@@ -14,6 +18,7 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         root = Path(self.tmp.name)
         self.db = root / "state" / "studio.sqlite"
         self.workspaces = root / "workspaces"
+        self.workspaces.mkdir()
         self.reports = root / "reports"
         self.store = TaskStore(self.db)
         self.store.initialize()
@@ -74,6 +79,47 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         result = OllamaProvider(base_url="http://127.0.0.1:1").generate("hello", timeout=1)
         self.assertFalse(result["available"])
         self.assertEqual(result["provider"], "ollama")
+
+    def test_coding_agent_edits_isolated_source_and_checkpoints(self):
+        source = Path(self.tmp.name) / "source"
+        source.mkdir(); (source / "target.py").write_text("VALUE = 'before'\n")
+        assignment = self.store.add({
+            "title": "agent edit", "command": [sys.executable, "-c", "pass"],
+            "agent": {"type": "fixture", "command": [sys.executable, "-c", "from pathlib import Path; Path('target.py').write_text(\"VALUE = 'after'\\n\")"]},
+            "allowed_paths": ["target.py"],
+            "validation": [[sys.executable, "-c", "from pathlib import Path; assert Path('target.py').read_text() == \"VALUE = 'after'\\n\""]],
+        })
+        final = Worker(self.store, self.workspaces, self.reports, source).run_one()
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["result_json"] is not None, True)
+        self.assertEqual((source / "target.py").read_text(), "VALUE = 'before'\n")
+        self.assertIn("target.py", json.loads(final["result_json"])["changed_files"])
+        self.assertTrue(final["checkpoint"])
+
+    def test_silent_process_timeout_is_enforced(self):
+        result = ExecutionController(.2).run(self.workspaces, [sys.executable, "-c", "import time; time.sleep(10)"])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "execution timeout")
+
+    def test_cancellation_is_responsive_and_output_is_bounded(self):
+        cancelled = threading.Event()
+        def trigger(): time.sleep(.1); cancelled.set()
+        threading.Thread(target=trigger, daemon=True).start()
+        result = ExecutionController(10, max_output_bytes=2048).run(
+            self.workspaces, [sys.executable, "-c", "import time; [print('x'*1000, flush=True) or time.sleep(.01) for _ in range(10000)]"],
+            cancel=cancelled.is_set)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertLessEqual(len(result["output"].encode()), 2048)
+
+    def test_unauthorized_agent_change_is_rejected_and_not_checkpointed(self):
+        assignment = self.store.add({
+            "title": "unsafe edit", "command": [sys.executable, "-c", "pass"],
+            "agent": {"type": "fixture", "command": [sys.executable, "-c", "from pathlib import Path; Path('secret.txt').write_text('no')"]},
+            "allowed_paths": ["approved.txt"], "max_attempts": 1,
+        })
+        final = Worker(self.store, self.workspaces, self.reports).run_one()
+        self.assertEqual(final["status"], "failed")
+        self.assertIsNone(final["checkpoint"])
 
 
 if __name__ == "__main__":
