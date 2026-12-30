@@ -23,7 +23,27 @@ Validated milestone:
     python -m compileall -q .
     git diff --check
 
-Result: 6 tests passed; syntax compilation and diff checks passed. The initial run caught and fixed retry workspace reuse and subprocess stdout cleanup before this milestone was committed.
+Result: baseline implementation was committed at `4064d98689a8b260466e21f4c31de46f1b103dbe`.
+
+## Milestone 2 — coding-agent execution and process supervision
+
+Implemented:
+
+- `aidev/agent.py` invokes OpenCode's documented non-interactive `opencode run` CLI with a fresh session, explicit `ollama/<model>`, `--format json`, `--agent build`, `--auto`, and `--standalone` arguments. Agent output is consumed as an execution result; it is not discarded.
+- Deterministic fixture coding agent for independent tests, including actual file edits in an isolated Git workspace.
+- Thread-drained subprocess output, bounded buffers, deadline enforcement while silent, responsive cancellation, process-group/tree termination, and reader cleanup in `aidev/executor.py`.
+- Trusted executable checks, workspace containment, protected paths, allowed-path inspection, and rejection of unauthorized changes in `aidev/safety.py`.
+- Durable per-attempt JSON reports under `reports/attempts/` plus the current assignment report.
+- Validation and Git checkpoint remain independent and happen only after accepted changes.
+
+Evidence:
+
+    python -W error::ResourceWarning -m unittest discover -s tests -v
+    # 10 tests passed in 1.701 seconds
+    python -m compileall -q aidev tests
+    git diff --check
+
+The environment does not have `opencode` or `ollama` installed (`command -v` returned no executable), so live provider execution remains unverified. The deterministic fixture proves the complete edit → independent validation → checkpoint cycle. OpenCode CLI arguments were checked against the official CLI documentation; no `/v1/generate` endpoint is used by the coding-agent path.
 
 ## Continuation instructions
 

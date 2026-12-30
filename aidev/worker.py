@@ -5,6 +5,8 @@ from .reports import write_report
 from .validation import run_validation
 from .workspace import WorkspaceManager
 from .store import now
+from .agent import agent_for
+from .safety import inspect_changes, validate_command, validate_workspace
 
 class Worker:
     def __init__(self,store,workspace_root,report_root,source=None):
@@ -12,14 +14,23 @@ class Worker:
     def run_one(self):
         assignment=self.store.claim()
         if not assignment:return None
-        spec=json.loads(assignment["spec_json"]);workspace=self.workspaces.create(assignment["assignment_id"],self.source);self.store.update(assignment["assignment_id"],workspace=str(workspace))
-        provider_result=provider_for(spec.get("provider","none")).generate(spec.get("payload",{}).get("prompt",spec["title"]))
-        result={"provider":provider_result,"execution":None,"validation":None}
+        spec=json.loads(assignment["spec_json"]);workspace=self.workspaces.create(assignment["assignment_id"],self.source);validate_workspace(workspace,self.workspaces.root);self.store.update(assignment["assignment_id"],workspace=str(workspace))
+        provider_result=provider_for(spec.get("provider","none")).generate(spec.get("payload",{}).get("prompt",spec["title"])) if not spec.get("agent") else {"provider":"coding-agent","available":True}
+        result={"provider":provider_result,"agent":None,"execution":None,"validation":None,"changed_files":[]}
         def heartbeat(): self.store.update(assignment["assignment_id"],heartbeat_utc=now())
         def cancelled():
             row=self.store.get(assignment["assignment_id"]);return bool(row and row["cancel_requested"])
         try:
-            result["execution"]=ExecutionController(spec.get("timeout_seconds",300)).run(workspace,spec["command"],heartbeat,cancelled)
+            agent=agent_for(spec)
+            if agent:
+                agent_result=agent.run(workspace,spec.get("payload",{}).get("prompt",spec["title"]),spec.get("allowed_paths"),cancelled,heartbeat)
+                result["agent"]={"status":agent_result.status,"command":agent_result.command,"output":agent_result.output,"error":agent_result.error}
+                result["changed_files"]=agent_result.changed_files
+                result["execution"]={"status":agent_result.status,"returncode":0 if agent_result.status=="completed" else None,"output":agent_result.output,"error":agent_result.error}
+            else:
+                validate_command(spec["command"])
+                result["execution"]=ExecutionController(spec.get("timeout_seconds",300)).run(workspace,spec["command"],heartbeat,cancelled)
+                if result["execution"]["status"]=="completed": result["changed_files"]=inspect_changes(workspace,spec.get("allowed_paths"))
             if result["execution"]["status"]=="cancelled": self.store.finish(assignment["assignment_id"],"cancelled",result)
             elif result["execution"]["status"]!="completed": raise RuntimeError(result["execution"].get("error","command failed"))
             else:
