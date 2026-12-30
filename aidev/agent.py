@@ -15,14 +15,14 @@ class AgentResult:
     error: str | None = None
 
 class OpenCodeCLI:
-    def __init__(self, model="ollama/qwen3.5:9b", executable="opencode", timeout=900):
+    def __init__(self, model="ollama/studio-agent", executable="opencode", timeout=900):
         self.model=model; self.executable=executable; self.timeout=timeout
 
     def command(self, prompt):
         # These flags are documented by OpenCode's `run --help`: run is
         # non-interactive, --model is explicit, --format json is scriptable,
-        # --auto permits the coding tools, and --standalone avoids shared state.
-        return [self.executable, "run", "--standalone", "--auto", "--format", "json",
+        # --pure disables external plugins.
+        return [self.executable, "run", "--pure", "--format", "json",
                 "--model", self.model, "--agent", "build", str(prompt)]
 
     def run(self, workspace, prompt, allowed_paths=None, cancel=None, heartbeat=None):
@@ -45,5 +45,5 @@ class FixtureCodingAgent:
 def agent_for(spec):
     config=spec.get("agent") or {}
     if config.get("type") == "fixture": return FixtureCodingAgent(config["command"], config.get("timeout_seconds", 30))
-    if config.get("type") == "opencode": return OpenCodeCLI(config.get("model", "ollama/qwen3.5:9b"), config.get("executable", "opencode"), config.get("timeout_seconds", spec.get("timeout_seconds", 900)))
+    if config.get("type") == "opencode": return OpenCodeCLI(config.get("model", "ollama/studio-agent"), config.get("executable", "opencode"), config.get("timeout_seconds", spec.get("timeout_seconds", 900)))
     return None

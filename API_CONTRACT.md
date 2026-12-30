@@ -1,6 +1,6 @@
 # AI Development Studio V1 API contract
 
-Base URL: `http://127.0.0.1:8765`. JSON is UTF-8. The service is local and paper/development-only.
+Base URL: `http://127.0.0.1:8766`. JSON is UTF-8. The service is local and paper/development-only.
 
 | Method | Endpoint | Purpose |
 |---|---|---|

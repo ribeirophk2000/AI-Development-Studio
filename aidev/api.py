@@ -53,5 +53,5 @@ def make_handler(store):
         def log_message(self,*args): pass
     return Handler
 
-def serve(store, host="127.0.0.1", port=8765):
+def serve(store, host="127.0.0.1", port=8766):
     server=ThreadingHTTPServer((host,port),make_handler(store)); server.serve_forever()
