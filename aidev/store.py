@@ -1,0 +1,121 @@
+"""Durable SQLite assignment queue and append-only execution history."""
+from __future__ import annotations
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+import json, sqlite3, uuid
+
+UTC = timezone.utc
+SCHEMA_VERSION = 1
+
+def now():
+    return datetime.now(UTC).isoformat()
+
+class TaskStore:
+    def __init__(self, path):
+        self.path = Path(path)
+    def connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        return db
+    def initialize(self):
+        with closing(self.connect()) as db, db:
+            db.execute("PRAGMA busy_timeout=15000")
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, SCHEMA_VERSION):
+                raise RuntimeError("Unsupported AI Development Studio database schema")
+            db.execute("""CREATE TABLE IF NOT EXISTS assignments(
+                assignment_id TEXT PRIMARY KEY, title TEXT NOT NULL, spec_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued','running','paused','completed','failed','cancelled')),
+                attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 0, created_utc TEXT NOT NULL,
+                updated_utc TEXT NOT NULL, started_utc TEXT, finished_utc TEXT,
+                heartbeat_utc TEXT, workspace TEXT, checkpoint TEXT, result_json TEXT,
+                error TEXT, continuation_id TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+                pause_requested INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS assignment_events(
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT, assignment_id TEXT NOT NULL,
+                created_utc TEXT NOT NULL, event TEXT NOT NULL, detail_json TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS checkpoints(
+                checkpoint_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL,
+                created_utc TEXT NOT NULL, commit_sha TEXT NOT NULL, label TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS assignment_queue ON assignments(status,priority DESC,created_utc)")
+            db.execute("CREATE INDEX IF NOT EXISTS assignment_events_lookup ON assignment_events(assignment_id,event_id)")
+            db.execute("PRAGMA user_version=1")
+    @staticmethod
+    def event(db, assignment_id, event, detail):
+        db.execute("INSERT INTO assignment_events(assignment_id,created_utc,event,detail_json) VALUES(?,?,?,?)",
+                   (assignment_id, now(), event, json.dumps(detail, sort_keys=True)))
+    def add(self, spec):
+        assignment_id = spec.get("assignment_id") or uuid.uuid4().hex
+        max_attempts = int(spec.get("max_attempts", 2))
+        if not spec.get("title") or not isinstance(spec.get("command"), list) or not spec["command"]:
+            raise ValueError("title and argv command are required")
+        if max_attempts < 1 or max_attempts > 5:
+            raise ValueError("max_attempts must be between 1 and 5")
+        timestamp = now()
+        clean = dict(spec); clean["assignment_id"] = assignment_id; clean["max_attempts"] = max_attempts
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO assignments(assignment_id,title,spec_json,status,max_attempts,priority,created_utc,updated_utc) VALUES(?,?,?,'queued',?,?,?,?)",
+                       (assignment_id, spec["title"], json.dumps(clean, sort_keys=True), max_attempts,
+                        int(spec.get("priority", 0)), timestamp, timestamp))
+            self.event(db, assignment_id, "queued", {"title": spec["title"]})
+        return assignment_id
+    def claim(self):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM assignments WHERE status='queued' AND cancel_requested=0 AND pause_requested=0 ORDER BY priority DESC,created_utc LIMIT 1").fetchone()
+            if not row: return None
+            stamp = now()
+            db.execute("UPDATE assignments SET status='running',attempts=attempts+1,started_utc=COALESCE(started_utc,?),heartbeat_utc=?,updated_utc=? WHERE assignment_id=? AND status='queued'",
+                       (stamp, stamp, stamp, row["assignment_id"]))
+            self.event(db, row["assignment_id"], "running", {"attempt": row["attempts"] + 1})
+            return self.get(row["assignment_id"], db)
+    def get(self, assignment_id, db=None):
+        owned = db is None; db = db or self.connect()
+        try:
+            row = db.execute("SELECT * FROM assignments WHERE assignment_id=?", (assignment_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            if owned: db.close()
+    def update(self, assignment_id, **fields):
+        allowed = {"heartbeat_utc","workspace","checkpoint","result_json","error","continuation_id","pause_requested","cancel_requested"}
+        unknown = set(fields) - allowed
+        if unknown: raise ValueError(f"unsupported assignment fields: {sorted(unknown)}")
+        fields["updated_utc"] = now()
+        with closing(self.connect()) as db, db:
+            values = [fields[key] for key in fields]; values.append(assignment_id)
+            db.execute("UPDATE assignments SET "+",".join(f"{key}=?" for key in fields)+" WHERE assignment_id=?", values)
+    def finish(self, assignment_id, status, result=None, error=None):
+        if status not in {"completed","failed","cancelled"}: raise ValueError("invalid terminal status")
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE assignments SET status=?,finished_utc=?,updated_utc=?,result_json=?,error=? WHERE assignment_id=? AND status='running'",
+                       (status, now(), now(), json.dumps(result, sort_keys=True) if result is not None else None, error, assignment_id))
+            self.event(db, assignment_id, status, {"error": error} if error else {"result": result or {}})
+    def request(self, assignment_id, action):
+        if action not in {"cancel","pause","resume"}: raise ValueError("unsupported assignment action")
+        with closing(self.connect()) as db, db:
+            row = db.execute("SELECT status FROM assignments WHERE assignment_id=?", (assignment_id,)).fetchone()
+            if not row: raise KeyError(assignment_id)
+            if action == "cancel":
+                if row["status"] == "queued": db.execute("UPDATE assignments SET status='cancelled',finished_utc=?,updated_utc=? WHERE assignment_id=?", (now(), now(), assignment_id))
+                else: db.execute("UPDATE assignments SET cancel_requested=1,updated_utc=? WHERE assignment_id=?", (now(), assignment_id))
+            elif action == "pause": db.execute("UPDATE assignments SET pause_requested=1,updated_utc=? WHERE assignment_id=?", (now(), assignment_id))
+            else: db.execute("UPDATE assignments SET pause_requested=0,status='queued',updated_utc=? WHERE assignment_id=? AND status='paused'", (now(), assignment_id))
+            self.event(db, assignment_id, action+"_requested", {})
+    def recover(self):
+        with closing(self.connect()) as db, db:
+            rows = db.execute("SELECT * FROM assignments WHERE status='running'").fetchall()
+            for row in rows:
+                if row["cancel_requested"]: db.execute("UPDATE assignments SET status='cancelled',finished_utc=?,updated_utc=?,error=? WHERE assignment_id=?", (now(), now(), "cancelled during recovery", row["assignment_id"]))
+                elif row["attempts"] >= row["max_attempts"]: db.execute("UPDATE assignments SET status='failed',finished_utc=?,updated_utc=?,error=? WHERE assignment_id=?", (now(), now(), "retry limit reached during recovery", row["assignment_id"]))
+                else: db.execute("UPDATE assignments SET status='queued',updated_utc=?,error=? WHERE assignment_id=?", (now(), "recovered after interrupted worker", row["assignment_id"]))
+                self.event(db, row["assignment_id"], "recovered", {"previous_status":"running"})
+    def list(self, limit=100):
+        with closing(self.connect()) as db:
+            return [dict(row) for row in db.execute("SELECT * FROM assignments ORDER BY created_utc DESC LIMIT ?", (max(1,min(int(limit),1000)),))]
+    def events(self, assignment_id):
+        with closing(self.connect()) as db:
+            return [dict(row) for row in db.execute("SELECT * FROM assignment_events WHERE assignment_id=? ORDER BY event_id", (assignment_id,))]
