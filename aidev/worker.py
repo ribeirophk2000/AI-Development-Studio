@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from datetime import datetime, timezone
 from .executor import ExecutionController
@@ -51,7 +52,7 @@ class Worker:
             row=self.store.get(assignment["assignment_id"])
             if row and row["attempts"]<row["max_attempts"] and not row["cancel_requested"]:
                 self.store.update(assignment["assignment_id"],error=str(exc))
-                with self.store.connect() as db: db.execute("UPDATE assignments SET status='queued',updated_utc=? WHERE assignment_id=?",(now(),assignment["assignment_id"]))
+                with closing(self.store.connect()) as db, db: db.execute("UPDATE assignments SET status='queued',updated_utc=? WHERE assignment_id=?",(now(),assignment["assignment_id"]))
             else:
                 self.store.finish(assignment["assignment_id"],"failed",result,str(exc))
                 if spec.get("project"): self.store.add_intelligence(spec["project"],"failure",str(exc),{"assignment_id":assignment["assignment_id"],"output":result.get("execution",{}).get("output","")[-4000:]},.8)

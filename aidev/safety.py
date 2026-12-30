@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import shutil
+import sys
 
 DEFAULT_EXECUTABLES = frozenset({"python", "python3", "py", "opencode"})
 PROTECTED_NAMES = frozenset({".git", ".env", "credentials.json"})
@@ -17,7 +18,7 @@ def validate_command(argv, allowed=DEFAULT_EXECUTABLES):
     if not isinstance(argv, list) or not argv or any(not isinstance(x, str) or not x for x in argv):
         raise ValueError("command must be a non-empty argv list")
     executable = Path(argv[0]).name.lower()
-    if executable not in {str(x).lower() for x in allowed}:
+    if executable not in {Path(str(x)).name.lower() for x in allowed} and not ("python" in allowed and Path(argv[0]).resolve() == Path(sys.executable).resolve()):
         raise PermissionError(f"executable is not trusted: {executable}")
     if not shutil.which(argv[0]) and not Path(argv[0]).is_file():
         raise FileNotFoundError(argv[0])
