@@ -23,6 +23,12 @@ Validated milestone:
     python -m compileall -q .
     git diff --check
 
+## Milestone 5 — local model and Windows acceptance tooling
+
+Added an allowlisted `ModelManager` for `studio-agent` and `studio-agent-9b`, availability checks against Ollama `/api/tags`, and evidence-backed performance recording. Added PowerShell 5.1-compatible `Install.ps1`, `Verify-Studio.ps1`, `Accept-Studio.ps1`, and `Launch.cmd`. They detect tools, never download models automatically, run bounded tests, and use disposable acceptance workspaces.
+
+Evidence: 13 regression tests passed, compilation passed, and whitespace validation passed. Live Windows execution remains owner-side verification.
+
 Result: baseline implementation was committed at `4064d98689a8b260466e21f4c31de46f1b103dbe`.
 
 ## Milestone 2 — coding-agent execution and process supervision
