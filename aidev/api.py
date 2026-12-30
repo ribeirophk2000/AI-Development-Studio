@@ -5,6 +5,7 @@ import json
 from urllib.parse import urlparse
 from .providers import OllamaProvider
 from .missions import MissionController
+from .integration import validate_request
 
 class StudioAPI:
     def __init__(self, store): self.store=store
@@ -27,6 +28,7 @@ def make_handler(store):
             if path=="/intelligence":
                 from urllib.parse import parse_qs
                 query=parse_qs(urlparse(self.path).query); return self.send_json(200,{"findings":store.intelligence(query.get("project",["default"])[0],query.get("category",[None])[0])})
+            if path=="/development-requests": return self.send_json(200,{"status":"ready","schema":"development-request-v1"})
             if path.startswith("/assignments/"):
                 row=store.get(path.rsplit("/",1)[-1]); return self.send_json(200,row) if row else self.send_json(404,{"error":"not found"})
             return self.send_json(404,{"error":"not found"})
@@ -40,6 +42,9 @@ def make_handler(store):
             if path=="/missions":
                 try: return self.send_json(201,{"mission":MissionController(store).create(payload)})
                 except (ValueError,TypeError,KeyError) as exc: return self.send_json(400,{"error":str(exc)})
+            if path=="/development-requests":
+                try: return self.send_json(202,{"request":validate_request(payload),"status":"validated"})
+                except ValueError as exc: return self.send_json(400,{"error":str(exc)})
             if path.startswith("/missions/") and path.endswith("/decompose"):
                 try:
                     mission=store.mission(path.split("/")[2]);

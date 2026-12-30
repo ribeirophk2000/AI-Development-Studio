@@ -8,6 +8,8 @@
 - Windows: PowerShell 5.1 scripts detect dependencies and run disposable acceptance checks.
 - Integration preparation: development-request schema remains isolated from Trading Studio.
 
+The integration boundary is implemented at `/development-requests`; it validates portable request documents only and never accesses or modifies AI-Trading-Studio.
+
 Live Ollama/OpenCode and Windows acceptance require owner-side verification when those services are available. Unattended unrestricted execution stays disabled because OS-level isolation is not verified in this environment.
 
-Current local evidence: 16 regression tests pass with ResourceWarning escalation, compilation passes, and whitespace validation passes. The browser dashboard is served at port 8766 by `aidev.dashboard.serve_dashboard`; it reads live mission, assignment, and intelligence API data.
+Current local evidence: 17 regression tests pass with ResourceWarning escalation, compilation passes, and whitespace validation passes. The browser dashboard is served at port 8766 by `aidev.dashboard.serve_dashboard`; it reads live mission, assignment, and intelligence API data.

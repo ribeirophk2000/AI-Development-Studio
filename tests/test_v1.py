@@ -16,6 +16,7 @@ from aidev.resources import ResourceSupervisor
 from aidev.missions import MissionController
 from aidev.dashboard import serve_dashboard
 from aidev.planner import Planner
+from aidev.integration import validate_request
 from http.server import ThreadingHTTPServer
 
 
@@ -176,6 +177,10 @@ class DevelopmentStudioV1Tests(unittest.TestCase):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_port}/") as response: self.assertIn("AI Development Studio",response.read().decode())
         finally: srv.shutdown(); srv.server_close(); t.join(timeout=2)
+
+    def test_trading_studio_request_boundary_is_schema_only(self):
+        payload={"problem_description":"x","diagnostic_evidence":{},"relevant_logs":[],"reproduction_instructions":"run","expected_behavior":"works","acceptance_criteria":["test"],"priority":"high"}
+        self.assertEqual(validate_request(payload)["priority"],"high")
 
 
 if __name__ == "__main__":
