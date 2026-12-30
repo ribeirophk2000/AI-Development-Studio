@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 
-DURATIONS={"15m":900,"1h":3600,"4h":14400,"8h":28800}
+DURATIONS={"15m":900,"30m":1800,"1h":3600,"4h":14400,"8h":28800}
 class MissionController:
     def __init__(self,store): self.store=store
     def create(self,spec):

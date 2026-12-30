@@ -24,3 +24,7 @@ class WorkspaceManager:
     def checkpoint(self,path,assignment_id,label):
         self.git(path,"add","-A"); self.git(path,"commit","--allow-empty","-m",label)
         return self.git(path,"rev-parse","HEAD").stdout.strip()
+    def rollback(self,path,checkpoint):
+        if not checkpoint: return
+        self.git(path,"reset","--hard",checkpoint)
+        self.git(path,"clean","-fd")
